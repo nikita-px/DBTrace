@@ -34,6 +34,7 @@ from dbtrace.core import (
     get_baseline,
     import_file,
     init_meta,
+    list_baselines,
     list_objects,
     list_tables,
     norm,
@@ -474,27 +475,61 @@ elif page == "Change Detection":
         if "baseline_saved_msg" in st.session_state:
             st.success(st.session_state.pop("baseline_saved_msg"))
 
-        old = get_baseline(META, t, st.session_state.db_label)
+        saved_baselines = list_baselines(META, t, st.session_state.db_label)
+        old = saved_baselines[0] if saved_baselines else None
         left, right = st.columns(2)
         with left:
             st.metric("Current records", f"{len(cur_snap):,}")
             if snap_error:
                 st.error(snap_error)
-            if st.button("Capture / replace baseline", type="primary", disabled=bool(snap_error)):
-                try:
-                    save_baseline(META, st.session_state.db_label, t, key_col, cur_snap, cols)
-                    st.session_state.baseline_saved_msg = (
-                        f"Baseline saved for `{t}` ({len(cur_snap):,} records, key `{key_col}`)."
-                    )
-                    st.rerun()
-                except Exception as exc:
-                    st.error(str(exc))
-        with right:
-            if old:
-                st.metric("Baseline records", f"{old['row_count']:,}")
-                st.caption(f"Captured {old['created_at']} · key `{old['key_column']}`")
+            if not saved_baselines:
+                if st.button(
+                    "Capture initial baseline",
+                    type="primary",
+                    disabled=bool(snap_error),
+                ):
+                    try:
+                        save_baseline(META, st.session_state.db_label, t, key_col, cur_snap, cols)
+                        st.session_state.baseline_saved_msg = (
+                            f"Initial baseline saved for `{t}` ({len(cur_snap):,} records, key `{key_col}`). "
+                            "Now make edits (via Audit Trail or Simulate external edit) and click Detect / rescan changes."
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
             else:
-                st.info("No baseline exists for this table yet. Click 'Capture / replace baseline' on the left.")
+                b_col1, b_col2 = st.columns(2)
+                if b_col1.button("Detect / rescan changes", type="primary"):
+                    st.rerun()
+                if b_col2.button(
+                    "Save new baseline",
+                    disabled=bool(snap_error),
+                    help="Saves the CURRENT table state as a new baseline (do this BEFORE making new edits).",
+                ):
+                    try:
+                        save_baseline(META, st.session_state.db_label, t, key_col, cur_snap, cols)
+                        st.session_state.baseline_saved_msg = (
+                            f"New baseline saved for `{t}` ({len(cur_snap):,} records, key `{key_col}`)."
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+        with right:
+            if saved_baselines:
+                baseline_options = {
+                    f"#{b['id']} · {b['created_at']} · {b['row_count']:,} rows (key: {b['key_column']})": b
+                    for b in saved_baselines
+                }
+                chosen_b_label = st.selectbox(
+                    "Compare against saved baseline",
+                    list(baseline_options.keys()),
+                    key=f"baseline_pick_{t}",
+                    help="Pick an earlier baseline if you saved a newer one after editing.",
+                )
+                old = baseline_options[chosen_b_label]
+                st.metric("Selected baseline records", f"{old['row_count']:,}")
+            else:
+                st.info("No baseline exists for this table yet. Click 'Capture initial baseline' on the left.")
 
         with st.expander(
             "Simulate unlogged external SQL modification (for live demos)",
@@ -571,7 +606,18 @@ elif page == "Change Detection":
                         "text/csv",
                     )
                 else:
-                    st.success("No differences detected. Current records match the saved baseline.")
+                    st.success("No differences detected. Current records match the selected baseline.")
+                    table_audits = audit_df(META)
+                    table_audits = table_audits[table_audits["table_name"] == t]
+                    prior_audits = table_audits[table_audits["event_time"] <= old["created_at"]]
+                    if len(prior_audits):
+                        latest_prior = prior_audits.iloc[0]
+                        st.info(
+                            f"Tip: {len(prior_audits)} audit edit(s) on `{t}` (e.g., `{latest_prior['field_name']}`: "
+                            f"`{latest_prior['old_value']}` → `{latest_prior['new_value']}` at `{latest_prior['event_time']}`) "
+                            f"happened BEFORE baseline #{old['id']} (`{old['created_at']}`) was captured. "
+                            "Select an earlier baseline in **Compare against saved baseline** above to view those changes."
+                        )
 
 
 elif page == "Anomaly Analysis":
@@ -771,6 +817,9 @@ elif page == "Audit Trail":
                     st.error("A reason is required.")
                 else:
                     try:
+                        if get_baseline(META, t, st.session_state.db_label) is None:
+                            pre_snap, pre_cols = snapshot(db, t, key_col)
+                            save_baseline(META, st.session_state.db_label, t, key_col, pre_snap, pre_cols)
                         old_v, saved_v = update_record(
                             db, META, t, key_col, record[key_col], field, new_val, actor, reason
                         )

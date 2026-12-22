@@ -16,6 +16,7 @@ from dbtrace.core import (
     compare,
     import_file,
     init_meta,
+    list_baselines,
     list_tables,
     object_type,
     read_table,
@@ -93,6 +94,19 @@ def test_snapshot_and_compare_detects_all_change_types(tmp_path):
     updated = diff[diff["change_type"] == "UPDATED"].iloc[0]
     assert updated["field"] == "payment_amount"
     assert updated["new_value"] == "9999.99"
+
+    # Historical baseline selection preserves older snapshot even after a newer one is saved.
+    import json
+    from dbtrace.core import save_baseline
+
+    meta = tmp_path / "meta.sqlite"
+    init_meta(meta)
+    save_baseline(meta, "demo", "payments", "payment_id", before, ["payment_id", "payment_amount"])
+    save_baseline(meta, "demo", "payments", "payment_id", after, ["payment_id", "payment_amount"])
+    saved = list_baselines(meta, "payments", "demo")
+    assert len(saved) == 2
+    older_diff = compare(json.loads(saved[1]["snapshot_json"]), after)
+    assert len(older_diff) == 3
 
 
 def test_audit_chain_verification_and_tamper_demo(tmp_path):

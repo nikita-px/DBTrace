@@ -222,6 +222,23 @@ def get_baseline(
     return dict(row) if row else None
 
 
+def list_baselines(
+    meta_path: str | Path, table: str, label: str
+) -> list[dict[str, Any]]:
+    """Return all saved baselines for `(table, label)` ordered newest-first."""
+    with sqlite3.connect(meta_path) as con:
+        con.row_factory = sqlite3.Row
+        rows = con.execute(
+            """
+            SELECT * FROM baselines
+            WHERE table_name = ? AND db_label = ?
+            ORDER BY id DESC
+            """,
+            (table, label),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def compare(
     baseline_snap: dict[str, dict[str, Any]],
     current_snap: dict[str, dict[str, Any]],
