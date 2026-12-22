@@ -446,7 +446,17 @@ elif page == "Graph Builder":
 elif page == "Change Detection":
     st.subheader("Baseline & Change Detection")
     if all_names:
-        t = st.selectbox("Table or view to monitor", all_names, key="diff_t")
+        default_diff_idx = (
+            all_names.index("order_summary")
+            if "order_summary" in all_names
+            else (all_names.index("orders") if "orders" in all_names else 0)
+        )
+        t = st.selectbox(
+            "Table or view to monitor",
+            all_names,
+            index=default_diff_idx,
+            key="diff_t",
+        )
         col_names = [r["name"] for r in table_info(db, t)]
         key_col = st.selectbox(
             "Unique record identifier",
@@ -461,6 +471,9 @@ elif page == "Change Detection":
             cur_snap, cols = {}, []
             snap_error = str(exc)
 
+        if "baseline_saved_msg" in st.session_state:
+            st.success(st.session_state.pop("baseline_saved_msg"))
+
         old = get_baseline(META, t, st.session_state.db_label)
         left, right = st.columns(2)
         with left:
@@ -470,7 +483,9 @@ elif page == "Change Detection":
             if st.button("Capture / replace baseline", type="primary", disabled=bool(snap_error)):
                 try:
                     save_baseline(META, st.session_state.db_label, t, key_col, cur_snap, cols)
-                    st.success("Baseline saved.")
+                    st.session_state.baseline_saved_msg = (
+                        f"Baseline saved for `{t}` ({len(cur_snap):,} records, key `{key_col}`)."
+                    )
                     st.rerun()
                 except Exception as exc:
                     st.error(str(exc))
@@ -479,36 +494,56 @@ elif page == "Change Detection":
                 st.metric("Baseline records", f"{old['row_count']:,}")
                 st.caption(f"Captured {old['created_at']} · key `{old['key_column']}`")
             else:
-                st.info("No baseline exists for this table yet.")
+                st.info("No baseline exists for this table yet. Click 'Capture / replace baseline' on the left.")
 
-        with st.expander("Simulate unlogged external SQL modification (for live demos)"):
+        with st.expander(
+            "Simulate unlogged external SQL modification (for live demos)",
+            expanded=bool(st.session_state.get("last_sim_msg")),
+        ):
             st.write(
                 "Simulate an unauthorized or external SQL change that bypasses DBTrace's audit log. "
                 "Capture a baseline first, trigger a scenario, and watch Change Detection + Relational "
                 "Checks + Anomaly Analysis uncover it."
             )
             scenarios = {
-                "Inflate payment amount (+18,500)": "inflate_payment",
-                "Mark order Returned without refunding": "unrefunded_return",
-                "Insert suspicious high-value order": "insert_suspicious_order",
-                "Delete last payment record": "delete_last_payment",
+                "Inflate payment amount (+18,500) [affects payments, order_summary]": "inflate_payment",
+                "Mark order Returned without refunding [affects orders, order_summary]": "unrefunded_return",
+                "Insert suspicious high-value order [affects orders, payments, order_summary]": "insert_suspicious_order",
+                "Delete last payment record [affects payments, order_summary]": "delete_last_payment",
+                f"Modify currently selected table (`{t}`)": "modify_selected",
             }
             chosen_sc = st.selectbox("Simulation scenario", list(scenarios.keys()))
             s1, s2 = st.columns(2)
             if s1.button("Simulate external edit"):
                 try:
-                    msg_sim = simulate_external_modification(db, scenarios[chosen_sc])
+                    sc_key = scenarios[chosen_sc]
+                    msg_sim = simulate_external_modification(db, sc_key, target_table=t)
                     st.session_state.last_sim_msg = msg_sim
+                    st.session_state.last_sim_scenario = sc_key
                     st.rerun()
                 except Exception as exc:
                     st.error(str(exc))
             if db == DEMO and s2.button("Restore clean demo DB"):
                 create_demo_database(DEMO, orders=5000, seed=42)
                 st.session_state.pop("last_sim_msg", None)
-                st.success("Clean demonstration database restored.")
+                st.session_state.pop("last_sim_scenario", None)
+                st.session_state.baseline_saved_msg = "Clean demonstration database restored."
                 st.rerun()
             if "last_sim_msg" in st.session_state:
                 st.warning(st.session_state.last_sim_msg)
+                sc_last = st.session_state.get("last_sim_scenario")
+                affected_map = {
+                    "inflate_payment": {"payments", "order_summary"},
+                    "unrefunded_return": {"orders", "order_summary"},
+                    "insert_suspicious_order": {"orders", "order_items", "payments", "order_summary"},
+                    "delete_last_payment": {"payments", "order_summary"},
+                }
+                if sc_last in affected_map and t not in affected_map[sc_last]:
+                    st.info(
+                        f"You are currently viewing `{t}`, which was not modified by `{sc_last}`. "
+                        f"Switch **Table or view to monitor** above to `{', '.join(sorted(affected_map[sc_last]))}` "
+                        "(or capture a baseline there first) to see the detected change."
+                    )
 
         if old and not snap_error:
             if old["key_column"] != key_col:

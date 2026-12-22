@@ -789,7 +789,9 @@ def run_readonly_sql(
 
 
 def simulate_external_modification(
-    db_path: str | Path, scenario: str = "inflate_payment"
+    db_path: str | Path,
+    scenario: str = "inflate_payment",
+    target_table: str | None = None,
 ) -> str:
     """Apply an unlogged SQL modification directly to `db_path` (no audit log entry).
 
@@ -798,6 +800,35 @@ def simulate_external_modification(
     """
     tables = set(list_tables(db_path, include_views=False))
     with connect(db_path) as con:
+        if scenario == "modify_selected" and target_table:
+            tbl = "payments" if target_table == "order_summary" and "payments" in tables else target_table
+            if tbl in tables:
+                pk = primary_key(db_path, tbl)
+                cols_info = table_info(db_path, tbl)
+                non_pk_nums = [c for c in numeric_columns(db_path, tbl) if c != pk]
+                non_pk_text = [c["name"] for c in cols_info if c["name"] != pk and c["name"] not in non_pk_nums]
+                key_col = pk or (cols_info[0]["name"] if cols_info else None)
+                if key_col and (non_pk_nums or non_pk_text):
+                    field = non_pk_nums[0] if non_pk_nums else non_pk_text[0]
+                    row = con.execute(
+                        f"SELECT {q(key_col)}, {q(field)} FROM {q(tbl)} LIMIT 1"
+                    ).fetchone()
+                    if row:
+                        old_val = row[1]
+                        if field in non_pk_nums and old_val is not None:
+                            new_val: Any = round(float(old_val) + 1000.0, 2)
+                        else:
+                            s = str(old_val or "")
+                            new_val = s[:-6] if s.endswith(" [EXT]") else f"{s} [EXT]"
+                        con.execute(
+                            f"UPDATE {q(tbl)} SET {q(field)} = ? WHERE {q(key_col)} = ?",
+                            (new_val, row[0]),
+                        )
+                        return (
+                            f"External UPDATE on `{tbl}` ({key_col}={row[0]}): "
+                            f"{field} {old_val} → {new_val} (no audit entry written)."
+                        )
+
         if {"orders", "order_items", "payments"}.issubset(tables):
             if scenario == "inflate_payment":
                 row = con.execute(

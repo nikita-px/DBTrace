@@ -295,6 +295,12 @@ def test_readonly_sql_simulator_report_and_cli(tmp_path):
     rel = check_relational_integrity(db)
     assert not rel["issues"].empty
 
+    before_cust, _ = snapshot(db, "customers", "customer_id")
+    msg_cust = simulate_external_modification(db, "modify_selected", target_table="customers")
+    assert "customers" in msg_cust
+    after_cust, _ = snapshot(db, "customers", "customer_id")
+    assert len(compare(before_cust, after_cust)) == 1
+
     md_text, html_text = build_forensic_report(db, meta, "Test DB")
     assert "# DBTrace Forensic & Integrity Report" in md_text
     assert "<title>DBTrace Forensic Report</title>" in html_text
